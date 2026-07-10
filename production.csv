@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""
+Project 2 — Discrete Event Simulation: Capacity & Buffer Sizing
+===============================================================
+Simulates an N-station serial production line with finite WIP buffers
+between stations using SimPy. Processing times are stochastic
+(triangular distribution, ±noise_fraction around the nominal cycle
+time — assumption documented in the case study).
+
+For each buffer-size scenario the model reports, averaged over
+independent replications:
+
+  * throughput (units/day)
+  * average WIP on the line (time-weighted)
+  * utilization by station (busy time / available time)
+
+Line topology, cycle times, buffer scenarios, run length and
+replications all live in config.yaml — a different line is simulated
+by editing the config only.
+
+Usage:
+    python simulation.py [--config path/to/config.yaml]
+"""
+
+import argparse
+import os
+import random
+
+import pandas as pd
+import simpy
+import yaml
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "outputs")
+
+
+# ----------------------------------------------------------------------
+# Simulation core
+# ----------------------------------------------------------------------
+class LineStats:
+    """Collects busy time per station, completions, and time-weighted WIP."""
+
+    def __init__(self, n_stations):
+        self.busy = [0.0] * n_stations
+        self.completions = []          # finish timestamps of good units
+        self.wip = 0                   # current WIP count on the line
+        self.wip_area = 0.0            # integral of WIP over time
+        self.last_t = 0.0
+
+    def update_wip(self, t, delta):
+        self.wip_area += self.wip * (t - self.last_t)
+        self.last_t = t
+        self.wip += delta
+
+
+def sample_time(rng, ct, noise, dist):
+    if dist == "triangular":
+        return rng.triangular(ct * (1 - noise), ct * (1 + noise), ct)
+    raise ValueError(f"unsupported distribution: {dist}")
+
+
+def station_process(env, idx, cfg, in_buf, out_buf, stats, rng):
+    """One station: pull from in_buf, process, push to out_buf (blocks if full)."""
+    ct = cfg["stations"][idx]["cycle_time_sec"]
+    noise, dist = cfg["noise_fraction"], cfg["distribution"]
+    last_station = out_buf is None
+    while True:
+        part = yield in_buf.get()
+        t = sample_time(rng, ct, noise, dist)
+        start = env.now
+        yield env.timeout(t)
+        stats.busy[idx] += env.now - start
+        if last_station:
+            stats.completions.append(env.now)
+            stats.update_wip(env.now, -1)
+        else:
+            yield out_buf.put(part)   # blocking: models a full downstream buffer
+
+
+def source_process(env, first_buf, stats):
+    """Infinite raw material: release a part whenever buffer 0 has space."""
+    i = 0
+    while True:
+        yield first_buf.put(f"part-{i}")
+        stats.update_wip(env.now, +1)
+        i += 1
+
+
+def run_once(cfg, buffer_cap, seed):
+    """One replication. Returns (throughput/day, avg WIP, utilization list)."""
+    rng = random.Random(seed)
+    env = simpy.Environment()
+    n = len(cfg["stations"])
+    stats = LineStats(n)
+
+    # buffer i sits in FRONT of station i; buffer 0 is the raw-material queue
+    bufs = [simpy.Store(env, capacity=buffer_cap) for _ in range(n)]
+    for i in range(n):
+        out = bufs[i + 1] if i + 1 < n else None
+        env.process(station_process(env, i, cfg, bufs[i], out, stats, rng))
+    env.process(source_process(env, bufs[0], stats))
+
+    day = cfg["net_production_sec_per_day"]
+    total_t = cfg["sim_days"] * day
+    warmup_t = cfg["warmup_days"] * day
+    env.run(until=total_t)
+    stats.update_wip(total_t, 0)  # close the WIP integral
+
+    measured = total_t - warmup_t
+    done = sum(1 for t in stats.completions if t > warmup_t)
+    throughput = done / (measured / day)
+    # WIP averaged over the full run (warmup effect is negligible after day 2)
+    avg_wip = stats.wip_area / total_t
+    util = [b / total_t for b in stats.busy]
+    return throughput, avg_wip, util
+
+
+def run_scenarios(cfg):
+    rows, util_rows = [], []
+    for cap in cfg["buffer_scenarios"]:
+        tps, wips, utils = [], [], []
+        for r in range(cfg["replications"]):
+            tp, w, u = run_once(cfg, cap, cfg["base_seed"] + 1000 * r + cap)
+            tps.append(tp); wips.append(w); utils.append(u)
+        n_rep = cfg["replications"]
+        mean_u = [sum(u[i] for u in utils) / n_rep
+                  for i in range(len(cfg["stations"]))]
+        tp_mean = sum(tps) / n_rep
+        tp_sd = (sum((x - tp_mean) ** 2 for x in tps) / (n_rep - 1)) ** 0.5
+        rows.append({
+            "buffer_capacity": cap,
+            "throughput_units_per_day": round(tp_mean, 2),
+            "throughput_sd": round(tp_sd, 2),
+            "avg_wip_units": round(sum(wips) / n_rep, 2),
+        })
+        for st, u in zip(cfg["stations"], mean_u):
+            util_rows.append({"buffer_capacity": cap,
+                              "station": st["name"],
+                              "utilization": round(u, 3)})
+    return pd.DataFrame(rows), pd.DataFrame(util_rows)
+
+
+# ----------------------------------------------------------------------
+# Driver
+# ----------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description="DES buffer-sizing study")
+    ap.add_argument("--config", default=os.path.join(HERE, "config.yaml"))
+    ap.add_argument("--tag", default="", help="suffix for output filenames")
+    args = ap.parse_args()
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+    os.makedirs(OUT, exist_ok=True)
+    tag = f"_{args.tag}" if args.tag else ""
+
+    print(f"Simulating: {cfg['line_name']}")
+    print(f"{len(cfg['stations'])} stations | noise ±{cfg['noise_fraction']:.0%} "
+          f"({cfg['distribution']}) | {cfg['replications']} replications x "
+          f"{cfg['sim_days']} days")
+
+    results, util = run_scenarios(cfg)
+    results.to_csv(os.path.join(OUT, f"buffer_scenario_results{tag}.csv"),
+                   index=False)
+    util.to_csv(os.path.join(OUT, f"station_utilization{tag}.csv"), index=False)
+
+    bneck = max(cfg["stations"], key=lambda s: s["cycle_time_sec"])
+    theo = cfg["net_production_sec_per_day"] / bneck["cycle_time_sec"]
+    print(f"\nBottleneck: {bneck['name']} @ {bneck['cycle_time_sec']} sec "
+          f"→ theoretical max ≈ {theo:.1f} units/day")
+    print("\nBuffer scenario results (means over replications):")
+    print(results.to_string(index=False))
+    print("\nUtilization at largest buffer:")
+    big = util[util.buffer_capacity == max(cfg["buffer_scenarios"])]
+    print(big.to_string(index=False))
+
+    # ---- charts ----------------------------------------------------
+    fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.6))
+    ax[0].errorbar(results.buffer_capacity, results.throughput_units_per_day,
+                   yerr=results.throughput_sd, fmt="o-", capsize=4,
+                   label="simulated throughput")
+    ax[0].axhline(theo, ls="--", color="gray",
+                  label=f"theoretical bottleneck cap ({theo:.1f}/day)")
+    ax[0].set_xlabel("Buffer capacity between stations (units)")
+    ax[0].set_ylabel("Throughput (units/day)")
+    ax[0].set_title("Throughput vs. buffer size")
+    ax[0].legend(fontsize=8)
+
+    piv = util.pivot(index="station", columns="buffer_capacity",
+                     values="utilization")
+    piv = piv.reindex([s["name"] for s in cfg["stations"]])
+    piv.plot(kind="bar", ax=ax[1], width=0.8)
+    ax[1].set_ylabel("Utilization")
+    ax[1].set_title("Station utilization by buffer scenario")
+    ax[1].legend(title="buffer", fontsize=8)
+    ax[1].tick_params(axis="x", rotation=30)
+    fig.suptitle(cfg["line_name"])
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUT, f"buffer_study{tag}.png"), dpi=150)
+    print(f"\nOutputs written to {OUT}/")
+
+
+if __name__ == "__main__":
+    main()

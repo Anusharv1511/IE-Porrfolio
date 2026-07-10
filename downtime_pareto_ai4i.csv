@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""
+Project 3 — Load, Query & Dashboard pipeline
+============================================
+1. Builds a SQLite database from three schema-conformant CSVs
+2. Executes the named SQL queries in sql/queries.sql (real SQL —
+   all OEE / cost / rolling / Pareto math happens in the database)
+3. Exports every query result to CSV (Tableau Public / Power BI ready)
+4. Renders a static dashboard PNG (fallback deliverable — Tableau /
+   Power BI are not available in this build environment; the CSVs are
+   the direct inputs if you rebuild the dashboard in either tool)
+
+The SAME script serves Part A (seed case) and Part B (public dataset):
+only the input CSVs, db name, and label change.
+
+Usage:
+    python load_and_query.py --data data --db oee_seed.db \
+        --label "Seed case (synthetic, flange line)" --tag seed
+"""
+
+import argparse
+import os
+import re
+import sqlite3
+
+import pandas as pd
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "outputs")
+
+
+def parse_named_queries(path):
+    """Split queries.sql into {name: sql} using '-- name:' markers."""
+    text = open(path).read()
+    parts = re.split(r"--\s*name:\s*(\w+)", text)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+
+
+def build_db(db_path, data_dir):
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    con = sqlite3.connect(db_path)
+    con.executescript(open(os.path.join(HERE, "sql", "schema.sql")).read())
+    for table in ["production", "downtime", "labor"]:
+        df = pd.read_csv(os.path.join(data_dir, f"{table}.csv"))
+        df.to_sql(table, con, if_exists="append", index=False)
+        print(f"loaded {len(df):>5} rows -> {table}")
+    con.commit()
+    return con
+
+
+def render_dashboard(res, label, tag):
+    """4-panel static dashboard: OEE trend, cost/unit trend, Pareto, per-cell OEE."""
+    oee_d, cpu, pareto, by_cell = (res["oee_daily"], res["cost_per_unit_daily"],
+                                   res["downtime_pareto"], res["oee_by_cell"])
+    fig, ax = plt.subplots(2, 2, figsize=(14, 9))
+    x = pd.to_datetime(oee_d["prod_date"])
+
+    a = ax[0][0]
+    a.plot(x, oee_d["oee"] * 100, color="#B0C4DE", lw=1, label="daily OEE")
+    a.plot(x, oee_d["oee_7day_avg"] * 100, color="#1f4e79", lw=2,
+           label="7-day rolling avg")
+    a.axhline(85, ls="--", color="green", lw=1, label="85% world-class ref")
+    a.set_title("OEE trend"); a.set_ylabel("OEE (%)"); a.legend(fontsize=8)
+    a.tick_params(axis="x", rotation=30, labelsize=8)
+
+    b = ax[0][1]
+    xc = pd.to_datetime(cpu["prod_date"])
+    b.plot(xc, cpu["cost_per_unit"], color="#D8BFD8", lw=1, label="daily")
+    b.plot(xc, cpu["cpu_7day_avg"], color="#6a1f79", lw=2, label="7-day avg")
+    b.set_title("Labor cost per good unit"); b.set_ylabel("$ / unit")
+    b.legend(fontsize=8); b.tick_params(axis="x", rotation=30, labelsize=8)
+
+    c = ax[1][0]
+    c.bar(pareto["cause"], pareto["minutes"], color="#C44E52")
+    c2 = c.twinx()
+    c2.plot(pareto["cause"], pareto["cumulative_pct"], "ko-", ms=4)
+    c2.set_ylabel("cumulative %"); c2.set_ylim(0, 105)
+    c.set_title("Downtime Pareto by cause"); c.set_ylabel("minutes")
+    c.tick_params(axis="x", rotation=25, labelsize=8)
+
+    d = ax[1][1]
+    width = 0.2
+    idx = range(len(by_cell))
+    for i, (col, color) in enumerate([("availability", "#4C72B0"),
+                                      ("performance", "#55A868"),
+                                      ("quality", "#CCB974"),
+                                      ("oee", "#C44E52")]):
+        d.bar([j + i * width for j in idx], by_cell[col] * 100, width,
+              label=col, color=color)
+    d.set_xticks([j + 1.5 * width for j in idx])
+    d.set_xticklabels(by_cell["cell_id"], fontsize=8)
+    d.set_title("OEE components by cell/line (period)"); d.set_ylabel("%")
+    d.set_ylim(0, 105); d.legend(fontsize=8, ncol=2)
+
+    fig.suptitle(f"OEE & Cost Dashboard — {label}", fontsize=14)
+    fig.tight_layout()
+    path = os.path.join(OUT, f"dashboard_{tag}.png")
+    fig.savefig(path, dpi=150)
+    print(f"dashboard -> {path}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=os.path.join(HERE, "data"))
+    ap.add_argument("--db", default=os.path.join(HERE, "oee_seed.db"))
+    ap.add_argument("--label", default="Seed case (synthetic, flange line)")
+    ap.add_argument("--tag", default="seed")
+    args = ap.parse_args()
+    os.makedirs(OUT, exist_ok=True)
+
+    con = build_db(args.db, args.data)
+    queries = parse_named_queries(os.path.join(HERE, "sql", "queries.sql"))
+    res = {}
+    for name, sql in queries.items():
+        df = pd.read_sql_query(sql, con)
+        res[name] = df
+        out_csv = os.path.join(OUT, f"{name}_{args.tag}.csv")
+        df.to_csv(out_csv, index=False)
+        print(f"{name:>22}: {len(df):>4} rows -> {os.path.basename(out_csv)}")
+    con.close()
+
+    print(f"\n[{args.label}] period summary")
+    d = res["oee_daily"]
+    print(f"  OEE: mean {d['oee'].mean():.1%}  "
+          f"(A {d['availability'].mean():.1%} x "
+          f"P {d['performance'].mean():.1%} x "
+          f"Q {d['quality'].mean():.1%})")
+    c = res["cost_per_unit_daily"]
+    print(f"  Cost/unit: mean ${c['cost_per_unit'].mean():.2f}  "
+          f"(min ${c['cost_per_unit'].min():.2f}, "
+          f"max ${c['cost_per_unit'].max():.2f})")
+    p = res["downtime_pareto"]
+    print(f"  Top downtime cause: {p.iloc[0]['cause']} "
+          f"({p.iloc[0]['pct_of_total']}% of downtime minutes)")
+
+    render_dashboard(res, args.label, args.tag)
+
+
+if __name__ == "__main__":
+    main()

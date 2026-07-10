@@ -1,0 +1,65 @@
+# Project 2 Case Study — Discrete Event Simulation: Capacity & Buffer Sizing
+
+**Deliverable:** `simulation.py` + `config.yaml` (+ `config_balanced_demo.yaml`) — Python 3 / SimPy / pandas / matplotlib
+**Outputs:** `outputs/buffer_scenario_results.csv`, `outputs/station_utilization.csv`, `outputs/buffer_study.png`, and `_balanced` variants of each
+
+---
+
+## 1. Why discrete event simulation instead of a simpler analytical model?
+
+Project 1's capacity math is deterministic: divide available time by cycle time and you get throughput. That works when stations never interact. Real serial lines are different — stations share finite buffers, so a fast station can be **blocked** (its output buffer is full) or **starved** (its input buffer is empty), and random cycle-time variation propagates those effects up and down the line. Closed-form queueing results exist only for small or heavily simplified systems; for an arbitrary N-station line with finite buffers and non-exponential processing times, discrete event simulation (DES) is the standard tool. DES also answers a question no static model can: **how much WIP do you buy with each unit of buffer, and what throughput do you get for it?**
+
+## 2. Model and randomness assumptions
+
+- **Engine:** SimPy 4. Each station is a process pulling from an upstream `Store` (finite buffer), processing, and pushing to a downstream `Store` — pushing blocks when the downstream buffer is full, which is precisely the blocking mechanism under study.
+- **Topology:** one cell of the seed line (5 stations in series). The facility's 5 cells are identical and independent, so cell results scale ×5.
+- **Processing-time distribution (stated assumption):** Triangular(0.9·CT, CT, 1.1·CT) — nominal cycle time as the mode, ±10% bounds. Triangular was chosen over normal because it cannot produce negative or absurd times and its bounds are easy to defend from time-study data ("observed times ranged about ±10% around standard"). This is a *bounded, mild* variability model; the limitation section discusses what heavier-tailed variation would change.
+- **Release policy:** push with infinite raw material — appropriate because the study question is the line's internal capacity, not order arrival behavior.
+- **Run control:** 20 simulated production days (62,400 net s/day, matching Project 1's calendar) × 10 independent replications per scenario, 2 warm-up days excluded from throughput statistics.
+- **Scenarios:** buffer capacity ∈ {1, 2, 3, 5, 10} units between every station pair.
+
+Everything above is a `config.yaml` entry; the simulation code contains no line-specific logic.
+
+## 3. Results on the seed line
+
+Bottleneck: **Facing/Turning at 2,060 s → theoretical cap 30.3 units/day/cell.**
+
+| Buffer capacity | Throughput (units/day, mean ± sd of 10 reps) | Avg WIP (units) |
+|---|---|---|
+| 1 | 30.28 ± 0.06 | 4.4 |
+| 2 | 30.25 ± 0.08 | 6.4 |
+| 3 | 30.29 ± 0.05 | 8.4 |
+| 5 | 30.32 ± 0.06 | 12.4 |
+| 10 | 30.27 ± 0.07 | 22.4 |
+
+Utilization (buffer = 10): Facing/Turning **99.9%**, Drilling 25.2%, Shrink Wrap 12.6%, Antirust Dip 0.5%, Deburring 0.2%.
+
+**Operational interpretation — the honest finding:** on this line, buffer size does **nothing** for throughput. Every scenario sits at the bottleneck's theoretical cap within replication noise, because the line is so imbalanced (2,060 s vs. 5–520 s everywhere else) that the bottleneck is effectively never starved even with a buffer of 1: its upstream stations refill a single-slot buffer 200× faster than it drains it. Meanwhile average WIP grows almost exactly 2 units per unit of added buffer capacity — pure inventory carrying cost, zero output benefit. **The recommendation for this line is the minimum buffer (1 unit between stations), and every improvement dollar should go to the Facing/Turning station itself** (cycle-time reduction, a parallel spindle, or offloading work content) — consistent with Project 1 finding 5 machines at 99% utilization there.
+
+This is the correct answer, not a disappointing one: knowing that buffers *can't* buy throughput on a given line is exactly what stops a plant from installing conveyor accumulation it doesn't need.
+
+## 4. When buffers *do* matter — the balanced-line demonstration
+
+To show the same code answering the question where buffer sizing is genuinely a lever, `config_balanced_demo.yaml` defines a hypothetical balanced line (five stations at 395–410 s) with ±30% noise:
+
+| Buffer capacity | Throughput (units/day) | Avg WIP |
+|---|---|---|
+| 1 | 151.08 | 7.7 |
+| 2 | 151.89 | 10.2 |
+| 3 | 152.02 | 12.2 |
+| 5 | 152.26 | 16.3 |
+| 10 | 152.33 | 25.6 |
+
+Here blocking/starving is real: buffer 1 loses ~0.8% of the 152.2/day theoretical cap, and gains flatten past buffer ≈ 3–5 — the classic diminishing-returns curve. The gains are modest because triangular variation is bounded; with heavy-tailed disruptions (breakdowns, MTTR distributions), the same code would show much larger buffer value. The two configs together make the general lesson concrete: **buffer sizing is a variability-and-balance problem, and the right size is a property of the line, not a rule of thumb.**
+
+## 5. Adapting to a new line
+
+1. Copy `config.yaml`; edit the `stations` list (any count, any cycle times), `noise_fraction`, `buffer_scenarios`, run length, and replications.
+2. Run `python simulation.py --config your_config.yaml --tag yourline`.
+3. Read `outputs/buffer_scenario_results_yourline.csv` and the chart.
+
+## 6. Limitations and possible extensions
+
+- Single-piece flow with identical buffers between all pairs; per-pair buffer sizes would be a small extension (list instead of scalar in the config).
+- No machine failures/repairs yet — adding `simpy` interrupt-based breakdowns is the natural next step and would amplify buffer value.
+- Triangular ±10% is an assumption to be replaced with fitted distributions when time-study samples are available.

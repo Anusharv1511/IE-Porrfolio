@@ -1,0 +1,86 @@
+# Project 1 Case Study — Labor & Shift Scaling Model
+
+**Deliverable:** `labor_model.py` + `config.yaml` (Python 3 / pandas / PyYAML)
+**Outputs:** `outputs/shift_structure_comparison.csv`, `outputs/sensitivity_ot_vs_3rd_shift.csv`, `outputs/station_requirements_2shift.csv`, `outputs/shift_scaling_summary.png`
+
+---
+
+## 1. The business problem
+
+A machining facility produces flanges on 5 identical cells, each running the same 5-station sequence. Demand planning raised three questions that every high-volume operation eventually faces:
+
+1. How many operators does each station actually need to hit a given daily volume?
+2. Is it cheaper to meet that volume on 1, 2, or 3 shifts?
+3. As demand grows, at what exact volume does adding a third shift beat paying overtime on two?
+
+These are headcount-modeling and shift-scaling questions. Answering them by intuition is how facilities end up either over-staffed (labor cost per unit balloons) or under-staffed (overtime becomes structural and the premium quietly compounds). This model answers them with arithmetic that anyone can audit, re-run, and re-parameterize.
+
+## 2. Methodology
+
+**Takt time.** Takt = net available production time per day ÷ daily demand. Net time deducts paid breaks from paid shift hours. At the seed demand of 150 units/day, takt is 208 s on 1 shift, 416 s on 2 shifts, and 624 s on 3 shifts. Any station whose cycle time exceeds takt needs parallel capacity.
+
+**Bottleneck identification.** The slowest station governs line capacity. In the seed line that is Facing/Turning at 2,060 s/unit — roughly 4× the next-slowest station (Drilling, 520 s) and 200× the fastest (Deburring, 5 s). This extreme imbalance drives every downstream conclusion.
+
+**Machine requirements per station.** For each station *i*: machines(i) = ⌈demand × cycle_time(i) ÷ daily net seconds⌉. On the 2-shift structure at 150/day, the model requires 5 Facing/Turning machines at 99.0% utilization — which exactly reconciles with the physically verified output of 30 flanges/day/cell × 5 cells. That reconciliation is the model's validation against ground truth.
+
+**Headcount.** The default staffing policy is one operator per required machine per shift (conservative; typical for manual-load machining). A `shared` policy is also implemented for lines where one operator can tend several low-utilization stations — with Antirust Dip at 2.4% and Deburring at 1.2% utilization, the seed line is a strong candidate for operator sharing, and the config flag lets you quantify exactly what that consolidation is worth.
+
+**Overtime vs. third shift.** The overtime scenario keeps the crew and machine set sized for base demand and has the whole second-shift crew stay late together; the required extension is governed by the bottleneck fleet, and every extension hour is paid at 1.5× the loaded rate for every operator on the crew. The third-shift scenario re-staffs the line across 3 shifts at straight time. The model then searches for the smallest demand at which the third shift is cheaper (or the only feasible option, once OT exceeds the 4 h/day cap).
+
+## 3. Assumptions (all adjustable in `config.yaml`)
+
+| Assumption | Value | Why |
+|---|---|---|
+| Loaded labor rate | $23.50/hr | Midpoint of a $22–25/hr loaded-rate assumption. This is an **assumption, not a measured fact** — edit one line to change it. |
+| Shift structure | 9.0 paid hrs/shift, 20 min breaks | Chosen because 2 shifts × 8.67 net hrs = 62,400 s/day ÷ 2,060 s = 30.3 units/day/cell, which reconciles the observed 30/day/cell with the measured bottleneck cycle time. The verified output implies ≈17.3 net production hours/day; this is one plausible decomposition of it. |
+| OT premium / cap | 1.5× / 4 hrs per shift | Standard practice; both configurable. |
+| Staffing policy | one operator per machine | Conservative upper bound on headcount; `shared` mode gives the lower bound. |
+| Machines are purchasable | ceilings may exceed the 5 installed cells | The output flags feasibility against installed capacity separately, so labor economics and capital questions stay distinct. |
+
+## 4. Results (seed data, 150 units/day)
+
+**Station requirements, 2-shift structure:**
+
+| Station | Cycle (s) | Machines required | Utilization |
+|---|---|---|---|
+| Antirust Dip | 10 | 1 | 2.4% |
+| Facing/Turning | 2,060 | 5 | **99.0%** |
+| Drilling | 520 | 2 | 62.5% |
+| Deburring | 5 | 1 | 1.2% |
+| Shrink Wrap | 260 | 1 | 62.5% |
+
+**Shift-structure comparison at 150/day:**
+
+| Shifts | Feasible with 5 installed cells? | Headcount/shift | Total headcount | Daily labor cost | Labor cost/unit |
+|---|---|---|---|---|---|
+| 1 | No (needs ~10 bottleneck machines) | 17 | 17 | $3,595.50 | **$23.97** |
+| 2 | Yes (capacity 151.5/day) | 10 | 20 | $4,230.00 | **$28.20** |
+| 3 | Yes (capacity 227.2/day) | 8 | 24 | $5,076.00 | **$33.84** |
+
+The 1-shift structure has the lowest labor cost per unit because machines never sit idle overnight and every operator-hour converts to output — but it is infeasible without doubling the Facing/Turning fleet (a capital decision, not a labor decision). Among feasible structures, **2 shifts at $28.20/unit is the cost-optimal operating point at 150/day**, which matches how the facility actually runs. The 3-shift structure costs 20% more per unit at this volume because headcount scales with shifts while output doesn't need to.
+
+**Demand-growth sensitivity (2 shifts + OT vs. adding a 3rd shift):**
+
+| Demand | +% | 2 shifts + OT (daily) | OT hrs/day | 3 shifts (daily) | Cheaper |
+|---|---|---|---|---|---|
+| 150 | base | $4,230 | 0.0 | $5,076 | 2 shifts + OT |
+| 165 | +10% | $4,776 | 1.6 | $5,076 | 2 shifts + OT |
+| 180 | +20% | $5,382 | 3.3 | $5,076 | **3rd shift** |
+| 195 | +30% | $5,987 | 5.0 (exceeds cap) | $6,345 | **3rd shift** (OT infeasible) |
+
+**Headline finding: the crossover sits at ≈172 units/day (+15% over base demand).** Below that, absorbing growth with overtime on the existing two-shift crew is cheaper; above it, the 1.5× premium applied to the whole staying-late crew overtakes the cost of standing up a leaner straight-time third shift — and by +28% growth, OT stops being feasible at all under a 4 h/day cap. This is exactly the kind of pre-computed trigger point a demand-planning review needs: "if the forecast holds above ~172/day for a sustained period, start hiring for shift 3 now."
+
+## 5. How to use this with your own data
+
+1. Open `config.yaml`. Replace the `stations` list with your own station names and cycle times (any number of stations).
+2. Set `parallel_cells`, `target_daily_output`, `shift_length_hrs`, breaks, labor rate, OT rules, and staffing policy.
+3. Run `python labor_model.py` (or `python labor_model.py --target 500` to override demand from the CLI).
+4. Read the three CSVs and the summary chart in `outputs/`.
+
+No code changes are required for a different line — the model has no flange-specific logic anywhere. The seed values are simply the default config.
+
+## 6. Limitations
+
+- Labor-only economics: machine capital, energy, and materials are out of scope by design (Project 3 covers cost-per-unit more broadly).
+- Deterministic capacity math: variability, breakdowns, and blocking/starving are the domain of Project 2's discrete event simulation, which complements this model.
+- The one-operator-per-machine policy overstates headcount for very-low-utilization stations; use `shared` mode for the other bound and treat reality as between them.

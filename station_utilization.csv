@@ -1,0 +1,29 @@
+# Demonstration config: a BALANCED 5-station line with high variability.
+# Same simulation code, different config — shows (a) the tool is reusable
+# and (b) buffer sizing matters when stations are balanced and noisy,
+# unlike the severely imbalanced seed line.
+
+line_name: "Balanced demo line (hypothetical, ±30% noise)"
+
+stations:
+  - name: "Station A"
+    cycle_time_sec: 400
+  - name: "Station B"
+    cycle_time_sec: 410
+  - name: "Station C"
+    cycle_time_sec: 395
+  - name: "Station D"
+    cycle_time_sec: 405
+  - name: "Station E"
+    cycle_time_sec: 400
+
+noise_fraction: 0.30
+distribution: "triangular"
+
+buffer_scenarios: [1, 2, 3, 5, 10]
+
+sim_days: 20
+net_production_sec_per_day: 62400
+warmup_days: 2
+replications: 10
+base_seed: 42

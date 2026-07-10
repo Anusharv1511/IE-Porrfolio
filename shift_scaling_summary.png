@@ -1,0 +1,50 @@
+# ============================================================
+# Project 1 — Labor & Shift Scaling Model : CONFIGURATION
+# ============================================================
+# Edit ONLY this file to model a different production line.
+# All values below are user assumptions/inputs, not hard-coded facts.
+# Seed values come from a personally-conducted flange-line study.
+
+line_name: "Flange machining line (seed case)"
+
+# Stations in processing order. cycle_time_sec = seconds of processing
+# per unit at ONE station instance. Add/remove stations freely.
+stations:
+  - name: "Antirust Dip"
+    cycle_time_sec: 10
+  - name: "Facing/Turning"
+    cycle_time_sec: 2060      # bottleneck in the seed case
+  - name: "Drilling"
+    cycle_time_sec: 520
+  - name: "Deburring"
+    cycle_time_sec: 5
+  - name: "Shrink Wrap"
+    cycle_time_sec: 260
+
+# Number of identical parallel cells, each containing one instance
+# of every station above (existing installed capacity).
+parallel_cells: 5
+
+# Demand
+target_daily_output: 150          # units/day the line must ship
+
+# Shift structure
+shift_length_hrs: 9.0             # paid hours per shift
+paid_break_min_per_shift: 20      # non-productive paid minutes per shift
+shift_scenarios: [1, 2, 3]        # shift counts to compare
+production_days_per_year: 250
+
+# Labor economics (ASSUMPTIONS — adjust to your facility)
+labor_rate_per_hr: 23.50          # loaded rate midpoint of $22–25/hr
+overtime_multiplier: 1.5          # OT premium vs straight time
+max_overtime_hrs_per_shift: 4     # cap on daily OT per operator
+
+# Staffing policy:
+#   "one_per_machine"  -> every required machine instance is tended by
+#                         one dedicated operator per shift (conservative)
+#   "shared"           -> operators may tend multiple low-utilization
+#                         stations; headcount = ceil(total labor content)
+staffing_policy: "one_per_machine"
+
+# Demand sensitivity multipliers for the growth analysis
+sensitivity_multipliers: [1.0, 1.1, 1.2, 1.3]

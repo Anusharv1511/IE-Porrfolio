@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""
+Project 1 — Labor & Shift Scaling Model
+=======================================
+Given a target daily volume and a station-level line definition (config.yaml),
+this model computes:
+
+  1. Takt time and the bottleneck station
+  2. Required machine instances and operator headcount per station, per shift
+     structure (1 / 2 / 3 shifts)
+  3. Total daily labor cost and labor cost-per-unit for each shift structure
+  4. An overtime-vs-third-shift comparison, including the demand level at
+     which adding a 3rd shift becomes cheaper than running overtime on 2
+  5. A demand-growth sensitivity analysis (+10% / +20% / +30% by default)
+
+Everything line-specific lives in config.yaml. To model a different line,
+edit the config only — no code changes required.
+
+Usage:
+    python labor_model.py [--config path/to/config.yaml] [--target N]
+"""
+
+import argparse
+import math
+import os
+
+import pandas as pd
+import yaml
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "outputs")
+
+
+# ----------------------------------------------------------------------
+# Core industrial-engineering calculations
+# ----------------------------------------------------------------------
+def net_seconds_per_shift(cfg) -> float:
+    """Productive seconds available per shift (paid hours minus breaks)."""
+    return cfg["shift_length_hrs"] * 3600 - cfg["paid_break_min_per_shift"] * 60
+
+
+def takt_time(cfg, shifts: int, demand: float) -> float:
+    """Takt time (sec/unit) = net available production time per day / demand."""
+    return shifts * net_seconds_per_shift(cfg) / demand
+
+
+def bottleneck(cfg):
+    """Return (name, cycle_time_sec) of the slowest station."""
+    s = max(cfg["stations"], key=lambda x: x["cycle_time_sec"])
+    return s["name"], s["cycle_time_sec"]
+
+
+def station_requirements(cfg, shifts: int, demand: float) -> pd.DataFrame:
+    """
+    For each station, compute the number of parallel machine instances
+    required to hit `demand` units/day under `shifts` shifts, plus the
+    utilization of those instances.
+
+    machines_i = ceil( demand * cycle_time_i / daily_net_seconds_per_machine )
+    """
+    daily_sec = shifts * net_seconds_per_shift(cfg)
+    rows = []
+    for st in cfg["stations"]:
+        ct = st["cycle_time_sec"]
+        machines = math.ceil(demand * ct / daily_sec)
+        util = demand * ct / (daily_sec * machines)
+        rows.append(
+            {
+                "station": st["name"],
+                "cycle_time_sec": ct,
+                "machines_required": machines,
+                "utilization": round(util, 3),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def headcount_per_shift(cfg, req: pd.DataFrame, shifts: int, demand: float) -> int:
+    """
+    Operators needed on the floor during ONE shift.
+
+    one_per_machine : each required machine instance is tended by a
+                      dedicated operator (conservative; typical for
+                      machining cells with manual load/unload).
+    shared          : operators may cover several low-utilization
+                      stations; headcount = ceil(total labor content
+                      required per shift-second of capacity).
+    """
+    if cfg["staffing_policy"] == "one_per_machine":
+        return int(req["machines_required"].sum())
+    # shared policy: total work content per day / capacity of one operator-day
+    total_work_sec = demand * sum(s["cycle_time_sec"] for s in cfg["stations"])
+    return math.ceil(total_work_sec / (shifts * net_seconds_per_shift(cfg)))
+
+
+def scenario_row(cfg, shifts: int, demand: float) -> dict:
+    """Full economics for one shift-structure scenario at a given demand."""
+    req = station_requirements(cfg, shifts, demand)
+    hc_shift = headcount_per_shift(cfg, req, shifts, demand)
+    hc_total = hc_shift * shifts
+    daily_hours = hc_total * cfg["shift_length_hrs"]
+    daily_cost = daily_hours * cfg["labor_rate_per_hr"]
+    max_daily_capacity = (
+        shifts
+        * net_seconds_per_shift(cfg)
+        * cfg["parallel_cells"]
+        / bottleneck(cfg)[1]
+    )
+    return {
+        "shifts": shifts,
+        "demand_per_day": demand,
+        "feasible_with_installed_cells": demand <= max_daily_capacity + 1e-9,
+        "installed_capacity_units_per_day": round(max_daily_capacity, 1),
+        "headcount_per_shift": hc_shift,
+        "total_headcount": hc_total,
+        "daily_labor_hours": round(daily_hours, 1),
+        "daily_labor_cost_usd": round(daily_cost, 2),
+        "labor_cost_per_unit_usd": round(daily_cost / demand, 2),
+    }
+
+
+# ----------------------------------------------------------------------
+# Overtime vs. 3rd shift
+# ----------------------------------------------------------------------
+def overtime_scenario(cfg, demand: float, base_demand: float) -> dict:
+    """
+    Cost of meeting `demand` with the 2-shift crew that was sized for
+    `base_demand`, using overtime to cover any shortfall.
+
+    Model: the second-shift crew stays late together. The required
+    line-extension time is governed by the bottleneck fleet:
+        extension_hrs = shortfall_units * bottleneck_ct
+                        / (3600 * n_bottleneck_machines)
+    Every operator on the crew is paid for that extension at
+    overtime_multiplier x the loaded rate. Infeasible if extension
+    exceeds max_overtime_hrs_per_shift.
+    """
+    base = scenario_row(cfg, 2, base_demand)
+    req = station_requirements(cfg, 2, base_demand)
+    two_shift_sec = 2 * net_seconds_per_shift(cfg)
+    # Straight-time capacity of the machine set sized for base demand:
+    cap_straight = min(
+        two_shift_sec * r["machines_required"] / r["cycle_time_sec"]
+        for _, r in req.iterrows()
+    )
+    b_name, b_ct = bottleneck(cfg)
+    n_bneck = int(req.loc[req["station"] == b_name, "machines_required"].iloc[0])
+    shortfall_units = max(0.0, demand - cap_straight)
+    extension_hrs = shortfall_units * b_ct / (3600 * n_bneck)
+    hc_shift = base["headcount_per_shift"]
+    ot_manhours = extension_hrs * hc_shift
+    feasible = extension_hrs <= cfg["max_overtime_hrs_per_shift"] + 1e-9
+    total = (base["daily_labor_cost_usd"]
+             + ot_manhours * cfg["labor_rate_per_hr"] * cfg["overtime_multiplier"])
+    return {
+        "strategy": "2 shifts + overtime",
+        "demand_per_day": demand,
+        "ot_hours_per_day": round(extension_hrs, 2),
+        "ot_manhours_per_day": round(ot_manhours, 1),
+        "ot_feasible_under_cap": feasible,
+        "daily_labor_cost_usd": round(total, 2),
+        "labor_cost_per_unit_usd": round(total / demand, 2),
+    }
+
+
+def third_shift_scenario(cfg, demand: float) -> dict:
+    row = scenario_row(cfg, 3, demand)
+    return {
+        "strategy": "3 straight shifts",
+        "demand_per_day": demand,
+        "ot_hours_per_day": 0.0,
+        "ot_feasible_under_cap": True,
+        "daily_labor_cost_usd": row["daily_labor_cost_usd"],
+        "labor_cost_per_unit_usd": row["labor_cost_per_unit_usd"],
+    }
+
+
+def find_crossover(cfg, base_demand: float, hi_mult: float = 2.0) -> float | None:
+    """Smallest demand at which 3 shifts is cheaper than 2 shifts + OT."""
+    d = base_demand
+    step = max(1.0, base_demand * 0.01)
+    while d <= base_demand * hi_mult:
+        ot = overtime_scenario(cfg, d, base_demand)
+        ts = third_shift_scenario(cfg, d)
+        if (not ot["ot_feasible_under_cap"]) or (
+            ts["daily_labor_cost_usd"] < ot["daily_labor_cost_usd"]
+        ):
+            return d
+        d += step
+    return None
+
+
+# ----------------------------------------------------------------------
+# Driver
+# ----------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description="Labor & shift scaling model")
+    ap.add_argument("--config", default=os.path.join(HERE, "config.yaml"))
+    ap.add_argument("--target", type=float, default=None,
+                    help="override target_daily_output from config")
+    args = ap.parse_args()
+
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+    if args.target:
+        cfg["target_daily_output"] = args.target
+    os.makedirs(OUT, exist_ok=True)
+
+    demand = cfg["target_daily_output"]
+    b_name, b_ct = bottleneck(cfg)
+
+    print(f"Line: {cfg['line_name']}")
+    print(f"Target demand: {demand:.0f} units/day")
+    print(f"Bottleneck: {b_name} @ {b_ct} sec/unit")
+    for s in cfg["shift_scenarios"]:
+        print(f"Takt time @ {s} shift(s): {takt_time(cfg, s, demand):.1f} sec/unit")
+
+    # --- Station requirements at the base (2-shift) structure -----------
+    req2 = station_requirements(cfg, 2, demand)
+    req2.to_csv(os.path.join(OUT, "station_requirements_2shift.csv"), index=False)
+    print("\nStation requirements (2-shift structure):")
+    print(req2.to_string(index=False))
+
+    # --- 1/2/3-shift comparison -----------------------------------------
+    comp = pd.DataFrame([scenario_row(cfg, s, demand)
+                         for s in cfg["shift_scenarios"]])
+    comp.to_csv(os.path.join(OUT, "shift_structure_comparison.csv"), index=False)
+    print("\nShift-structure comparison:")
+    print(comp.to_string(index=False))
+
+    # --- Sensitivity: OT vs 3rd shift across demand growth --------------
+    rows = []
+    for m in cfg["sensitivity_multipliers"]:
+        d = demand * m
+        ot = overtime_scenario(cfg, d, demand)
+        ts = third_shift_scenario(cfg, d)
+        rows.append({
+            "demand_multiplier": m,
+            "demand_per_day": round(d, 0),
+            "ot_daily_cost": ot["daily_labor_cost_usd"],
+            "ot_cost_per_unit": ot["labor_cost_per_unit_usd"],
+            "ot_hours_per_day": ot["ot_hours_per_day"],
+            "ot_feasible": ot["ot_feasible_under_cap"],
+            "shift3_daily_cost": ts["daily_labor_cost_usd"],
+            "shift3_cost_per_unit": ts["labor_cost_per_unit_usd"],
+            "cheaper_option": (
+                "3rd shift"
+                if (not ot["ot_feasible_under_cap"]
+                    or ts["daily_labor_cost_usd"] < ot["daily_labor_cost_usd"])
+                else "2 shifts + OT"
+            ),
+        })
+    sens = pd.DataFrame(rows)
+    sens.to_csv(os.path.join(OUT, "sensitivity_ot_vs_3rd_shift.csv"), index=False)
+    print("\nSensitivity — 2 shifts+OT vs 3rd shift:")
+    print(sens.to_string(index=False))
+
+    xover = find_crossover(cfg, demand)
+    if xover:
+        print(f"\nCrossover: a 3rd shift becomes the cheaper (or only feasible) "
+              f"option at ≈ {xover:.0f} units/day "
+              f"({xover / demand - 1:+.0%} vs base demand).")
+    else:
+        print("\nNo crossover found within the search range.")
+
+    # --- Charts ----------------------------------------------------------
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.5))
+    ax[0].bar(comp["shifts"].astype(str), comp["labor_cost_per_unit_usd"],
+              color=["#4C72B0", "#55A868", "#C44E52"])
+    ax[0].set_xlabel("Number of shifts")
+    ax[0].set_ylabel("Labor cost per unit ($)")
+    ax[0].set_title(f"Labor cost/unit by shift structure\n(demand = {demand:.0f}/day)")
+    for i, v in enumerate(comp["labor_cost_per_unit_usd"]):
+        ax[0].text(i, v, f"${v:.2f}", ha="center", va="bottom")
+
+    ds = [demand * m for m in cfg["sensitivity_multipliers"]]
+    ax[1].plot(ds, sens["ot_daily_cost"], "o-", label="2 shifts + OT")
+    ax[1].plot(ds, sens["shift3_daily_cost"], "s-", label="3 straight shifts")
+    if xover:
+        ax[1].axvline(xover, ls="--", color="gray")
+        ax[1].text(xover, ax[1].get_ylim()[0], f"  crossover ≈ {xover:.0f}/day",
+                   rotation=90, va="bottom", fontsize=8)
+    ax[1].set_xlabel("Demand (units/day)")
+    ax[1].set_ylabel("Daily labor cost ($)")
+    ax[1].set_title("Overtime vs. 3rd-shift daily cost")
+    ax[1].legend()
+    fig.suptitle(cfg["line_name"])
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUT, "shift_scaling_summary.png"), dpi=150)
+    print(f"\nOutputs written to {OUT}/")
+
+
+if __name__ == "__main__":
+    main()

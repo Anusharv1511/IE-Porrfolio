@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+Project 3 — Synthetic 90-day production dataset generator
+=========================================================
+Generates a transparent, reproducible SYNTHETIC dataset shaped around a
+real facility study (bottleneck cycle time 2,060 sec, 5 cells,
+2 shifts/day, verified best-day output 150 units/day facility-wide).
+
+THIS DATA IS SYNTHETIC. Every generation rule and parameter is in
+config.yaml and documented in PROJECT_3_CASE_STUDY.md. Nothing here is
+presented as observed operational history.
+
+Outputs three CSVs matching the SQL schema in sql/schema.sql:
+    data/production.csv   one row per cell-day
+    data/downtime.csv     one row per downtime event
+    data/labor.csv        one row per cell-day
+
+Usage:  python generate_data.py [--config config.yaml]
+"""
+
+import argparse
+import os
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def production_calendar(start: str, n_days: int):
+    """Return n_days of weekdays beginning at start (weekends skipped)."""
+    d = date.fromisoformat(start)
+    out = []
+    while len(out) < n_days:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=os.path.join(HERE, "config.yaml"))
+    args = ap.parse_args()
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+
+    rng = np.random.default_rng(cfg["random_seed"])
+    days = production_calendar(cfg["start_date"], cfg["production_days"])
+
+    prod_rows, down_rows, labor_rows = [], [], []
+    labor_hours = (cfg["operators_per_cell_per_shift"] * cfg["shifts"]
+                   * cfg["paid_hours_per_shift"])
+
+    for d in days:
+        for cell in cfg["cells"]:
+            planned = cfg["planned_time_min_per_day"]
+
+            # --- downtime events -------------------------------------
+            dt_total = 0.0
+            for c in cfg["downtime_causes"]:
+                if rng.random() < c["prob"]:
+                    dur = round(float(rng.uniform(c["min_dur"], c["max_dur"])), 1)
+                    # never let combined downtime exceed 60% of the day
+                    dur = min(dur, 0.6 * planned - dt_total)
+                    if dur <= 0:
+                        continue
+                    dt_total += dur
+                    down_rows.append({"prod_date": d, "cell_id": cell,
+                                      "cause": c["cause"], "minutes": dur})
+            run = planned - dt_total
+
+            # --- output ------------------------------------------------
+            perf = float(np.clip(rng.normal(cfg["performance_mean"],
+                                            cfg["performance_sd"]),
+                                 cfg["performance_floor"], 1.0))
+            ideal_units = run * 60 / cfg["ideal_cycle_time_sec"]
+            units = int(np.floor(ideal_units * perf))
+            scrapped = int(rng.binomial(units, cfg["scrap_rate"]))
+            prod_rows.append({
+                "prod_date": d, "cell_id": cell,
+                "units_produced": units, "units_scrapped": scrapped,
+                "planned_time_min": planned, "run_time_min": round(run, 1),
+                "ideal_cycle_time_sec": cfg["ideal_cycle_time_sec"],
+            })
+            labor_rows.append({
+                "prod_date": d, "cell_id": cell,
+                "labor_hours": labor_hours,
+                "loaded_rate_usd": cfg["loaded_rate_usd_per_hr"],
+            })
+
+    os.makedirs(os.path.join(HERE, "data"), exist_ok=True)
+    for name, rows in [("production", prod_rows), ("downtime", down_rows),
+                       ("labor", labor_rows)]:
+        df = pd.DataFrame(rows)
+        df.to_csv(os.path.join(HERE, "data", f"{name}.csv"), index=False)
+        print(f"data/{name}.csv  ({len(df)} rows)")
+
+    prod = pd.DataFrame(prod_rows)
+    daily = prod.groupby("prod_date")["units_produced"].sum()
+    print(f"\nFacility output: mean {daily.mean():.1f}/day, "
+          f"max {daily.max()}/day (verified best-day rate was 150/day)")
+
+
+if __name__ == "__main__":
+    main()

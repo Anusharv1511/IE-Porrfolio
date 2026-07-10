@@ -1,0 +1,26 @@
+buffer_capacity,station,utilization
+1,Station A,0.969
+1,Station B,0.992
+1,Station C,0.956
+1,Station D,0.978
+1,Station E,0.967
+2,Station A,0.974
+2,Station B,0.998
+2,Station C,0.961
+2,Station D,0.985
+2,Station E,0.971
+3,Station A,0.977
+3,Station B,0.999
+3,Station C,0.962
+3,Station D,0.985
+3,Station E,0.974
+5,Station A,0.978
+5,Station B,0.999
+5,Station C,0.964
+5,Station D,0.987
+5,Station E,0.974
+10,Station A,0.979
+10,Station B,0.999
+10,Station C,0.963
+10,Station D,0.988
+10,Station E,0.974

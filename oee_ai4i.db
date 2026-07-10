@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""
+Project 3 — Side-by-side view: Part A (seed case) vs Part B (public
+AI4I 2020 dataset). The two datasets are NEVER blended or averaged —
+each column of the figure is one dataset, computed independently by
+the same SQL pipeline, labeled throughout.
+
+Usage:  python compare_dashboards.py   (reads outputs/*_seed.csv and
+        outputs/*_ai4i.csv produced by load_and_query.py)
+"""
+
+import os
+
+import pandas as pd
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "outputs")
+
+CASES = [
+    ("seed", "PART A — Seed case\n(synthetic 90-day data, flange line)",
+     "#1f4e79"),
+    ("ai4i", "PART B — Generalization test\n(UCI AI4I 2020 public dataset)",
+     "#7a1f2b"),
+]
+
+
+def main():
+    fig, ax = plt.subplots(3, 2, figsize=(14, 12))
+    for col, (tag, label, color) in enumerate(CASES):
+        oee = pd.read_csv(os.path.join(OUT, f"oee_daily_{tag}.csv"))
+        cpu = pd.read_csv(os.path.join(OUT, f"cost_per_unit_daily_{tag}.csv"))
+        par = pd.read_csv(os.path.join(OUT, f"downtime_pareto_{tag}.csv"))
+        x = pd.to_datetime(oee["prod_date"])
+
+        a = ax[0][col]
+        a.plot(x, oee["oee"] * 100, lw=1, alpha=0.35, color=color)
+        a.plot(x, oee["oee_7day_avg"] * 100, lw=2, color=color,
+               label="7-day rolling OEE")
+        a.set_title(label, fontsize=11, fontweight="bold")
+        a.set_ylabel("OEE (%)"); a.set_ylim(50, 100); a.legend(fontsize=8)
+        a.tick_params(axis="x", rotation=30, labelsize=7)
+
+        b = ax[1][col]
+        b.plot(pd.to_datetime(cpu["prod_date"]), cpu["cost_per_unit"],
+               lw=1, alpha=0.35, color=color)
+        b.plot(pd.to_datetime(cpu["prod_date"]), cpu["cpu_7day_avg"],
+               lw=2, color=color, label="7-day rolling cost/unit")
+        b.set_ylabel("labor $ / good unit"); b.legend(fontsize=8)
+        b.tick_params(axis="x", rotation=30, labelsize=7)
+
+        c = ax[2][col]
+        c.bar(par["cause"], par["minutes"], color=color, alpha=0.85)
+        c2 = c.twinx()
+        c2.plot(par["cause"], par["cumulative_pct"], "ko-", ms=4)
+        c2.set_ylim(0, 105); c2.set_ylabel("cumulative %")
+        c.set_ylabel("downtime minutes")
+        c.tick_params(axis="x", rotation=25, labelsize=7)
+
+    fig.suptitle("Same schema, same SQL, two independent datasets "
+                 "(never blended)", fontsize=14)
+    fig.tight_layout()
+    path = os.path.join(OUT, "dashboard_side_by_side.png")
+    fig.savefig(path, dpi=150)
+    print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()

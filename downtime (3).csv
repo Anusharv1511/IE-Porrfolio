@@ -1,0 +1,6 @@
+cause,minutes,events,pct_of_total,cumulative_pct
+Heat dissipation failure,5175.0,115,37.6,37.6
+Overstrain failure,3920.0,98,28.5,66.1
+Power failure,2850.0,95,20.7,86.8
+Tool wear failure,1150.0,46,8.4,95.2
+Random failure,665.0,19,4.8,100.0

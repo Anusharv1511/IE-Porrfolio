@@ -1,0 +1,4 @@
+shifts,demand_per_day,feasible_with_installed_cells,installed_capacity_units_per_day,headcount_per_shift,total_headcount,daily_labor_hours,daily_labor_cost_usd,labor_cost_per_unit_usd
+1,150,False,75.7,17,17,153.0,3595.5,23.97
+2,150,True,151.5,10,20,180.0,4230.0,28.2
+3,150,True,227.2,8,24,216.0,5076.0,33.84

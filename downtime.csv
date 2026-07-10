@@ -1,0 +1,26 @@
+buffer_capacity,station,utilization
+1,Antirust Dip,0.005
+1,Facing/Turning,0.999
+1,Drilling,0.252
+1,Deburring,0.002
+1,Shrink Wrap,0.126
+2,Antirust Dip,0.005
+2,Facing/Turning,0.999
+2,Drilling,0.252
+2,Deburring,0.002
+2,Shrink Wrap,0.126
+3,Antirust Dip,0.005
+3,Facing/Turning,1.0
+3,Drilling,0.252
+3,Deburring,0.002
+3,Shrink Wrap,0.126
+5,Antirust Dip,0.005
+5,Facing/Turning,0.999
+5,Drilling,0.252
+5,Deburring,0.002
+5,Shrink Wrap,0.126
+10,Antirust Dip,0.005
+10,Facing/Turning,0.999
+10,Drilling,0.252
+10,Deburring,0.002
+10,Shrink Wrap,0.126

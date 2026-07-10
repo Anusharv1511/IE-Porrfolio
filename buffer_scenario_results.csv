@@ -1,0 +1,6 @@
+station,cycle_time_sec,machines_required,utilization
+Antirust Dip,10,1,0.024
+Facing/Turning,2060,5,0.99
+Drilling,520,2,0.625
+Deburring,5,1,0.012
+Shrink Wrap,260,1,0.625

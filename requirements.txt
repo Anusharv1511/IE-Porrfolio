@@ -1,0 +1,15 @@
+# Single dependency file for the whole portfolio, including the
+# Project 4 Streamlit app (Streamlit Community Cloud reads this file
+# from the repository root).
+#
+# pyarrow is pinned below 25: pyarrow 25.0.0 showed an intermittent
+# segfault serializing string DataFrames in Streamlit script threads
+# during testing. The pandas/pyarrow combo below is the tested one.
+streamlit>=1.39
+plotly>=5.24
+pandas>=2.2,<3
+numpy>=1.26
+pyarrow>=14,<25
+simpy>=4.1
+PyYAML>=6.0
+matplotlib>=3.8

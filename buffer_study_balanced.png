@@ -1,0 +1,39 @@
+# ============================================================
+# Project 2 — Discrete Event Simulation, Buffer Sizing : CONFIG
+# ============================================================
+# Edit ONLY this file to simulate a different line topology.
+
+line_name: "Flange machining cell (seed case)"
+
+# Stations in flow order. The simulation builds one process per station
+# with a finite buffer in front of every station after the first.
+stations:
+  - name: "Antirust Dip"
+    cycle_time_sec: 10
+  - name: "Facing/Turning"
+    cycle_time_sec: 2060
+  - name: "Drilling"
+    cycle_time_sec: 520
+  - name: "Deburring"
+    cycle_time_sec: 5
+  - name: "Shrink Wrap"
+    cycle_time_sec: 260
+
+# Randomness model (stated assumption, see case study):
+# processing time ~ Triangular(low = ct*(1-noise), mode = ct, high = ct*(1+noise))
+noise_fraction: 0.10
+distribution: "triangular"     # documented; only triangular implemented
+
+# Buffer capacities to test (units of WIP allowed between each station pair)
+buffer_scenarios: [1, 2, 3, 5, 10]
+
+# Run control
+sim_days: 20                   # simulated production days per replication
+net_production_sec_per_day: 62400   # 2 shifts x 8.67 net hrs (matches Project 1)
+warmup_days: 2                 # excluded from statistics
+replications: 10               # independent random seeds per scenario
+base_seed: 42
+
+# Raw-material release: "push" releases a new part whenever the first
+# buffer has space (infinite raw material) — appropriate for a
+# capacity study of the line itself.

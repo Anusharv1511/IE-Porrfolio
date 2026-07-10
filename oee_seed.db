@@ -1,0 +1,44 @@
+# ============================================================
+# Project 3 — Cost-per-Unit & OEE Dashboard : CONFIG
+# ============================================================
+# Parameters for the SYNTHETIC 90-day dataset (Part A). The data is
+# generated, not observed — seeded from real cycle times and the
+# verified 150 units/day best-day rate of the studied flange facility.
+# See PROJECT_3_CASE_STUDY.md for the full generation methodology.
+
+random_seed: 7
+start_date: "2026-03-02"        # first production day (weekends skipped)
+production_days: 90
+
+cells: ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5"]
+
+# Time model (consistent with Project 1): 2 shifts x 9.0 paid hrs,
+# 20 min breaks per shift -> 1,040 net planned production min/day/cell
+planned_time_min_per_day: 1040
+ideal_cycle_time_sec: 2060      # bottleneck (Facing/Turning) governs cell rate
+
+# Performance factor: daily multiplier on the ideal rate,
+# Normal(mean, sd) clipped to [floor, 1.0]
+performance_mean: 0.98
+performance_sd: 0.015
+performance_floor: 0.88
+
+# Scrap probability per unit (binomial)
+scrap_rate: 0.015
+
+# Downtime event catalog: per cell-day probability of occurrence and
+# uniform duration range (min). "Forklift wait" reflects the shared
+# single forklift across 5 cells documented in the facility study.
+downtime_causes:
+  - {cause: "Forklift wait",          prob: 0.85, min_dur: 5,  max_dur: 22}
+  - {cause: "Tooling change",         prob: 0.45, min_dur: 10, max_dur: 28}
+  - {cause: "Changeover",             prob: 0.30, min_dur: 18, max_dur: 38}
+  - {cause: "Unplanned maintenance",  prob: 0.08, min_dur: 60, max_dur: 160}
+  - {cause: "Material shortage",      prob: 0.06, min_dur: 30, max_dur: 80}
+  - {cause: "Quality hold",           prob: 0.06, min_dur: 20, max_dur: 60}
+
+# Labor (ASSUMPTION — adjustable): 2 operators/cell/shift x 2 shifts
+operators_per_cell_per_shift: 2
+shifts: 2
+paid_hours_per_shift: 9.0
+loaded_rate_usd_per_hr: 23.50   # midpoint of the $22–25/hr assumption

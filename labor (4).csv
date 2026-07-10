@@ -1,0 +1,7 @@
+cause,minutes,events,pct_of_total,cumulative_pct
+Forklift wait,5310.0,390,27.2,27.2
+Tooling change,4075.0,215,20.8,48.0
+Changeover,3988.0,144,20.4,68.4
+Unplanned maintenance,3830.0,34,19.6,88.0
+Material shortage,1244.0,22,6.4,94.4
+Quality hold,1100.0,25,5.6,100.0
